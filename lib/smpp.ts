@@ -337,6 +337,15 @@ export class Session extends EventEmitter {
     return socket.getPeerCertificate(detailed);
   }
 
+  /**
+   * Number of bytes queued in the userspace write buffer of the socket, i.e. written by the session
+   * but not yet handed to the kernel. It stays above zero while the peer does not read, which makes
+   * it a way to detect a peer that has stopped reading. Same as socket.writableLength.
+   */
+  get writeBacklogBytes(): number {
+    return this.socket.writableLength;
+  }
+
   constructor(private options: SessionOptions = {}) {
     super();
 

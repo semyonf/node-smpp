@@ -442,6 +442,17 @@ they are those of the TCP connection. On a proxy-protocol session `remoteAddress
 the client's address from the PROXY header, while `localAddress`/`localPort` are those of the TCP
 connection from the proxy.
 
+#### session.writeBacklogBytes
+The number of bytes the session has written but node still holds in the socket's userspace write
+buffer (`socket.writableLength`), as a number. It is `0` while the peer keeps up and grows while the
+peer does not read, so it can be used to detect a peer that has stopped reading.
+
+``` javascript
+if (session.writeBacklogBytes > 1024 * 1024) {
+	session.destroy();
+}
+```
+
 #### session.getPeerCertificate([detailed])
 Returns the certificate presented by the TLS peer, as returned by node's
 [`tls.TLSSocket.getPeerCertificate()`](https://nodejs.org/api/tls.html#tlssocketgetpeercertificatedetailed).

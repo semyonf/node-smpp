@@ -3248,3 +3248,70 @@ describe('auto_unbind_response against a peer that does not close', function() {
 		});
 	});
 });
+
+describe('Session#writeBacklogBytes', function() {
+	var net = require('net');
+	var raw, port, peers;
+
+	beforeEach(function(done) {
+		peers = [];
+		// A plain TCP server whose connections are never read from.
+		raw = net.createServer(function(socket) {
+			socket.on('error', function() {});
+			socket.pause();
+			peers.push(socket);
+		});
+		raw.listen(0, function() {
+			port = raw.address().port;
+			done();
+		});
+	});
+
+	afterEach(function(done) {
+		peers.forEach(function(socket) { socket.destroy(); });
+		raw.close(done);
+	});
+
+	function connect(callback) {
+		var session = smpp.connect({ url: 'smpp://127.0.0.1:' + port }, function() {
+			callback(session);
+		});
+		session.on('error', function() {});
+		return session;
+	}
+
+	it('is 0 on an idle session', function(done) {
+		connect(function(session) {
+			assert.strictEqual(session.writeBacklogBytes, 0);
+			session.destroy();
+			done();
+		});
+	});
+
+	it('grows while the peer does not read', function(done) {
+		connect(function(session) {
+			var message = Buffer.alloc(200, 'a');
+			var sent = 0;
+			// Bursts of PDUs until the kernel buffers are full and node starts queueing.
+			function pump() {
+				for (var i = 0; i < 500; i++) {
+					session.send(new smpp.PDU('submit_sm', { short_message: message }));
+					sent++;
+				}
+				if (session.writeBacklogBytes === 0) {
+					assert.ok(sent < 500000, 'the backlog never appeared');
+					return setImmediate(pump);
+				}
+				var first = session.writeBacklogBytes;
+				// Writing more must add to the backlog, as nothing drains it.
+				for (var j = 0; j < 100; j++) {
+					session.send(new smpp.PDU('submit_sm', { short_message: message }));
+				}
+				assert.ok(session.writeBacklogBytes > first, 'the backlog did not grow');
+				session.destroy();
+				done();
+			}
+			pump();
+		});
+	});
+});
