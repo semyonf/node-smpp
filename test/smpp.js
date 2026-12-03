@@ -3288,30 +3288,113 @@ describe('Session#writeBacklogBytes', function() {
 		});
 	});
 
+	var message = Buffer.alloc(200, 'a');
+
+	function burst(session, count) {
+		for (var i = 0; i < count; i++) {
+			session.send(new smpp.PDU('submit_sm', { short_message: message }));
+		}
+	}
+
+	// Sends bursts of PDUs until the kernel buffers are full and node starts queueing.
+	function fillBacklog(session, callback) {
+		var sent = 0;
+		function pump() {
+			burst(session, 500);
+			sent += 500;
+			if (session.writeBacklogBytes === 0) {
+				assert.ok(sent < 500000, 'the backlog never appeared');
+				return setImmediate(pump);
+			}
+			var first = session.writeBacklogBytes;
+			// Writing more must add to the backlog, as nothing drains it.
+			burst(session, 100);
+			assert.ok(session.writeBacklogBytes > first, 'the backlog did not grow');
+			callback();
+		}
+		pump();
+	}
+
+	// Polls until the backlog is 0, failing after about a second (mocha's timeout is 2 s).
+	function waitForEmpty(session, callback) {
+		var attempts = 0;
+		(function poll() {
+			if (session.writeBacklogBytes === 0) return callback();
+			assert.ok(++attempts < 100, 'the backlog did not drain: ' + session.writeBacklogBytes);
+			setTimeout(poll, 10);
+		})();
+	}
+
 	it('grows while the peer does not read', function(done) {
 		connect(function(session) {
-			var message = Buffer.alloc(200, 'a');
-			var sent = 0;
-			// Bursts of PDUs until the kernel buffers are full and node starts queueing.
-			function pump() {
-				for (var i = 0; i < 500; i++) {
-					session.send(new smpp.PDU('submit_sm', { short_message: message }));
-					sent++;
-				}
-				if (session.writeBacklogBytes === 0) {
-					assert.ok(sent < 500000, 'the backlog never appeared');
-					return setImmediate(pump);
-				}
-				var first = session.writeBacklogBytes;
-				// Writing more must add to the backlog, as nothing drains it.
-				for (var j = 0; j < 100; j++) {
-					session.send(new smpp.PDU('submit_sm', { short_message: message }));
-				}
-				assert.ok(session.writeBacklogBytes > first, 'the backlog did not grow');
+			fillBacklog(session, function() {
 				session.destroy();
 				done();
-			}
-			pump();
+			});
+		});
+	});
+
+	describe('on a server session', function() {
+		var server, clients;
+
+		beforeEach(function() {
+			clients = [];
+		});
+
+		afterEach(function(done) {
+			clients.forEach(function(socket) { socket.destroy(); });
+			server.sessions.forEach(function(session) { session.destroy(); });
+			server.close(done);
+		});
+
+		// Starts a server (TLS when options has a key), connects a raw client to it and
+		// calls back with the server-side session.
+		function start(options, reading, callback) {
+			server = smpp.createServer(options, function(session) {
+				session.on('error', function() {});
+				callback(session);
+			});
+			server.listen(0, function() {
+				var port = server.address().port;
+				var socket = options.key ?
+					require('tls').connect({ port: port, rejectUnauthorized: false }) :
+					net.connect(port, '127.0.0.1');
+				socket.on('error', function() {});
+				if (reading) {
+					socket.on('data', function() {});
+				} else {
+					socket.pause();
+				}
+				clients.push(socket);
+			});
+		}
+
+		function tlsOptions() {
+			return {
+				key: fs.readFileSync(__dirname + '/fixtures/server.key'),
+				cert: fs.readFileSync(__dirname + '/fixtures/server.crt')
+			};
+		}
+
+		it('grows while the peer does not read', function(done) {
+			start({}, false, function(session) {
+				fillBacklog(session, done);
+			});
+		});
+
+		it('returns to 0 once a reading peer has received the data', function(done) {
+			start({}, true, function(session) {
+				burst(session, 2000);
+				waitForEmpty(session, done);
+			});
+		});
+
+		it('is above 0 right after a burst on TLS and returns to 0 once the peer has read it', function(done) {
+			start(tlsOptions(), true, function(session) {
+				burst(session, 2000);
+				assert.ok(session.writeBacklogBytes > 0, 'TLS writes should still be pending');
+				waitForEmpty(session, done);
+			});
 		});
 	});
 });

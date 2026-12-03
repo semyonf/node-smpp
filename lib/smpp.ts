@@ -338,9 +338,12 @@ export class Session extends EventEmitter {
   }
 
   /**
-   * Number of bytes queued in the userspace write buffer of the socket, i.e. written by the session
-   * but not yet handed to the kernel. It stays above zero while the peer does not read, which makes
-   * it a way to detect a peer that has stopped reading. Same as socket.writableLength.
+   * Bytes the session has written that node still holds in userspace (socket.writableLength);
+   * plaintext bytes on TLS. On TLS it is above zero right after every write even when the peer
+   * keeps up, so read it later (e.g. from a timer), not right after send(). It starts growing only
+   * once the kernel socket buffers are full, so a peer that stopped reading shows up with a delay
+   * of up to megabytes of traffic. It does not tell whether a PDU was delivered (use its *_resp);
+   * use it as a signal for a stuck peer, e.g. "above N bytes for longer than T".
    */
   get writeBacklogBytes(): number {
     return this.socket.writableLength;

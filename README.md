@@ -443,14 +443,29 @@ the client's address from the PROXY header, while `localAddress`/`localPort` are
 connection from the proxy.
 
 #### session.writeBacklogBytes
-The number of bytes the session has written but node still holds in the socket's userspace write
-buffer (`socket.writableLength`), as a number. It is `0` while the peer keeps up and grows while the
-peer does not read, so it can be used to detect a peer that has stopped reading.
+The number of bytes the session has written but node still holds in userspace
+(`socket.writableLength`). On a TLS session these are plaintext bytes.
+
+On TLS the value is above `0` right after every write, even when the peer keeps up, because TLS
+writes are asynchronous. Read it later, for example from a timer, not right after `send()`.
+
+The value starts growing only once the kernel socket buffers are full (on the order of a megabyte
+on a loopback connection, it differs on a real network). A peer that stopped reading therefore shows
+up with a delay of up to megabytes of traffic. The value does not tell whether a PDU was delivered:
+for that, use its `*_resp`. Use it as a signal for a stuck peer, such as "above N bytes for longer
+than T":
 
 ``` javascript
-if (session.writeBacklogBytes > 1024 * 1024) {
-	session.destroy();
-}
+var stuckSince = null;
+setInterval(function() {
+	if (session.writeBacklogBytes <= 1024 * 1024) {
+		stuckSince = null;
+	} else if (stuckSince === null) {
+		stuckSince = Date.now();
+	} else if (Date.now() - stuckSince > 30000) {
+		session.destroy();
+	}
+}, 1000);
 ```
 
 #### session.getPeerCertificate([detailed])
